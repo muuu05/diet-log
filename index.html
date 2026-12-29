@@ -75,6 +75,14 @@
       <p class="small" id="checkinText"></p>
       <button class="btn primary" id="checkinBtn" type="button">기록하기</button>
     </section>
+    <section class="callout" id="weekPick" aria-labelledby="weekPickH" hidden>
+      <div class="callout-head">
+        <h2 id="weekPickH">다음 주 운동 요일을 정해요</h2>
+        <button class="xbtn" id="weekPickClose" type="button" aria-label="오늘은 닫기">×</button>
+      </div>
+      <p class="small" id="weekPickText"></p>
+      <button class="btn primary" id="weekPickBtn" type="button">요일 정하기</button>
+    </section>
     <section class="callout" id="installHint" aria-labelledby="installH" hidden>
       <div class="callout-head">
         <h2 id="installH">홈 화면에 추가하세요</h2>
@@ -109,9 +117,9 @@
       </a>
       <a class="tile" href="#training" id="tWeek">
         <span class="k">이번 주 운동</span>
-        <span class="v"><span class="num" id="weekV">0</span><small> / 6회</small></span>
+        <span class="v"><span class="num" id="weekV">0</span><small id="weekOf"> / 6회</small></span>
         <span class="pips" id="weekPips" aria-hidden="true"></span>
-        <span class="sub">월·수·금 러닝, 화·목·토 헬스</span>
+        <span class="sub" id="weekSub">월·수·금 러닝, 화·목·토 헬스</span>
       </a>
     </div>
 
@@ -210,6 +218,7 @@
       <div class="box pad">
         <ol class="week-days" id="weekDays"></ol>
         <p class="small" id="weekStats"></p>
+        <div class="row mt-10"><button class="btn small" id="weekEdit" type="button">이번 주 운동 요일 바꾸기</button></div>
       </div>
       <p class="sec-note" id="ruleText"></p>
     </section>

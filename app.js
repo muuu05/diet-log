@@ -93,14 +93,14 @@ function unitToggle(current, onPick, disabled, label) {
 /* ---------- small device settings (not records): API key, model, last backup ---------- */
 const LS = {
   key: "dietlog.apiKey", model: "dietlog.model", backup: "dietlog.lastBackup", hint: "dietlog.hideInstallHint", usage: "dietlog.usage", checkin: "dietlog.checkinHidden",
-  modelPhoto: "dietlog.model.photo", modelPlan: "dietlog.model.plan", modelNow: "dietlog.model.now",
+  modelPhoto: "dietlog.model.photo", modelPlan: "dietlog.model.plan", modelNow: "dietlog.model.now", weekPick: "dietlog.weekPickHidden",
 };
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); return true; } catch (e) { return false; } };
 
 /* ---------- the plan ---------- */
 const GYM = {
-  A: { title: "상체", day: "화", items: [
+  A: { title: "상체", items: [
     { id: "bench", g: "A1", name: "벤치프레스 (바벨 또는 덤벨)", sets: 3, lo: 6, hi: 10 },
     { id: "pulldown", g: "A2", name: "랫풀다운", sets: 3, lo: 8, hi: 12 },
     { id: "ohp", g: "B1", name: "시티드 덤벨 숄더프레스", sets: 3, lo: 8, hi: 12 },
@@ -109,7 +109,7 @@ const GYM = {
     { id: "pushdown", g: "C2", name: "케이블 푸시다운", sets: 2, lo: 10, hi: 15 },
     { id: "curl", g: "C3", name: "덤벨 컬", sets: 2, lo: 10, hi: 15 },
   ] },
-  B: { title: "전신", day: "목", note: "다리는 적당히: 금요일에 러닝이 있어요.", items: [
+  B: { title: "전신", note: "다음 날 러닝이 있으면 다리 운동은 적당히 하세요.", items: [
     { id: "legpress", g: "A1", name: "레그프레스", sets: 3, lo: 10, hi: 12, note: "2–3회 여유 남기기" },
     { id: "inclinedb", g: "A2", name: "인클라인 덤벨 프레스", sets: 3, lo: 8, hi: 12 },
     { id: "dbrow", g: "B1", name: "원암 덤벨 로우", sets: 3, lo: 8, hi: 12, note: "한 팔씩" },
@@ -118,7 +118,7 @@ const GYM = {
     { id: "facepull", g: "C2", name: "페이스풀", sets: 2, lo: 12, hi: 20 },
     { id: "deadbug", g: "C3", name: "데드버그 또는 플랭크", sets: 2, lo: 30, hi: 45, unit: "s", bw: true },
   ] },
-  C: { title: "하체", day: "토", note: "가장 무거운 날: 일요일은 휴식이에요. 천국의 계단은 가볍게.", items: [
+  C: { title: "하체", note: "가장 무거운 날이에요. 다음 날은 쉬거나 가볍게 하고, 천국의 계단은 가볍게 하세요.", items: [
     { id: "squat", g: "A", name: "바벨 백스쿼트 (또는 핵스쿼트·레그프레스)", sets: 3, lo: 5, hi: 8, note: "2–3분 휴식" },
     { id: "rdl", g: "B", name: "루마니안 데드리프트", sets: 3, lo: 8, hi: 10, note: "2분 휴식" },
     { id: "bss", g: "C1", name: "불가리안 스플릿 스쿼트", sets: 2, lo: 8, hi: 12, note: "한 다리씩" },
@@ -127,16 +127,41 @@ const GYM = {
     { id: "knee", g: "D2", name: "행잉 니레이즈 또는 케이블 크런치", sets: 2, lo: 10, hi: 15, bw: true },
   ] },
 };
-function planForWeekday(w) {
-  if (w === 1 || w === 3 || w === 5) return { kind: "run" };
-  if (w === 2) return { kind: "gym", key: "A" };
-  if (w === 4) return { kind: "gym", key: "B" };
-  if (w === 6) return { kind: "gym", key: "C" };
-  return { kind: "rest" };
+/* Each week's training days are the person's own choice, made on Sunday or any time: Monday to Sunday, each day
+   one of run, gym A/B/C or rest. A week with no choice of its own keeps the latest earlier choice; before any
+   choice, the original plan applies (Mon/Wed/Fri run, Tue A, Thu B, Sat C, Sun rest). */
+const DAY_CODES = ["run", "A", "B", "C", "rest"];
+const DEFAULT_WEEK = ["run", "A", "run", "B", "run", "C", "rest"];
+const okWeek = d => isPlainObj(d) && d.kind === "week" && isYmd(d.date) && weekday(d.date) === 1
+  && Array.isArray(d.days) && d.days.length === 7 && d.days.every(c => DAY_CODES.includes(c));
+let weekCache = null;
+function weekDocs() {
+  if (!weekCache) {
+    weekCache = [];
+    for (const [id, d] of state.docs) if (id === "week_" + (d && d.date) && okWeek(d)) weekCache.push(d);
+    weekCache.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  return weekCache;
 }
-const planFor = d => planForWeekday(weekday(d));
-const planLabel = p => p.kind === "run" ? "러닝하는 날" : p.kind === "gym" ? `헬스 ${p.key} · ${GYM[p.key].title}` : "휴식 + 주간 점검";
+function weekPlan(mon) {
+  let best = null;
+  for (const d of weekDocs()) { if (d.date <= mon) best = d; else break; }
+  return { days: best ? best.days : DEFAULT_WEEK, own: !!best && best.date === mon, from: best ? best.date : null };
+}
+const codePlan = c => (c === "run" || c === "rest" ? { kind: c } : { kind: "gym", key: c });
+const planFor = d => codePlan(weekPlan(mondayOf(d)).days[(weekday(d) + 6) % 7]);
+/* the weekly check (rules, backup, body photos) stays on Sunday whatever the training that day */
+const planLabel = (p, d) => (p.kind === "run" ? "러닝하는 날" : p.kind === "gym" ? `헬스 ${p.key} · ${GYM[p.key].title}` : "휴식")
+  + (d && weekday(d) === 0 ? " + 주간 점검" : "");
 const planShort = p => p.kind === "run" ? "러닝" : p.kind === "gym" ? `헬스 ${p.key}` : "휴식";
+const codeShort = c => planShort(codePlan(c));
+const weekSessions = days => days.filter(c => c !== "rest").length;
+/* "월·수·금 러닝, 화·목·토 헬스" */
+function weekLine(days) {
+  const on = f => days.map((c, i) => (f(c) ? DOW[(i + 1) % 7] : null)).filter(Boolean).join("·");
+  const r = on(c => c === "run"), g = on(c => c === "A" || c === "B" || c === "C");
+  return [r && `${r} 러닝`, g && `${g} 헬스`].filter(Boolean).join(", ") || "모두 휴식";
+}
 const repLabel = ex => `${ex.sets} × ${ex.lo}–${ex.hi}${ex.unit === "s" ? "초" : "회"}`;
 
 /* ---------- state ---------- */
@@ -206,7 +231,7 @@ function verdictAt(d) {
    A meal plan is dated to its Monday, which is not a log, so it never moves the start. */
 function planStart() {
   let min = null;
-  for (const d of state.docs.values()) if (d && d.kind !== "mealplan" && isYmd(d.date) && (min == null || d.date < min)) min = d.date;
+  for (const d of state.docs.values()) if (d && d.kind !== "mealplan" && d.kind !== "week" && isYmd(d.date) && (min == null || d.date < min)) min = d.date;
   return min && min < state.today ? min : state.today;
 }
 const anySet = log => !!log && typeof log === "object" && Object.values(log).some(a => Array.isArray(a) && a.some(x => x && num(x.reps) > 0));
@@ -321,7 +346,7 @@ function askPersist() {
   persistAsked = true;
   navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {});
 }
-function changed() { trendCache = null; renderAll(); }
+function changed() { trendCache = null; weekCache = null; renderAll(); }
 async function storePut(id, body) {
   try { await state.store.put(id, body); } catch (e) { throw storeErr(e); }
   state.docs.set(id, body);
@@ -396,6 +421,8 @@ function renderAll() {
   renderTodayPlan();
   renderDiet();
   renderCheckin();
+  renderWeekPick();
+  renderPlanWeek();
   if (!trainingBusy()) renderTraining();
 }
 
@@ -407,7 +434,7 @@ function renderHeader() {
   $("#nextBtn").disabled = daysBetween(state.today, d) >= 7;
   const chip = $("#planChip");
   chip.className = "chip " + p.kind;
-  chip.textContent = planLabel(p);
+  chip.textContent = planLabel(p, d);
 }
 
 function renderSummary() {
@@ -433,7 +460,10 @@ function renderSummary() {
     const cls = p.kind === "rest" ? "rest" : ok ? "done" : day < state.today && day >= start ? "missed" : "";
     pips.append(h("span", { class: "pip " + cls }));
   }
+  const days = weekPlan(mon).days;
   $("#weekV").textContent = String(done);
+  $("#weekOf").textContent = ` / ${weekSessions(days)}회`;
+  $("#weekSub").textContent = weekLine(days);
 }
 /* today's hero: the kcal total, then one bar segment per meal so you can see which meal used the budget */
 function renderHero(ms, st) {
@@ -583,12 +613,21 @@ function renderTraining() {
   box.replaceChildren();
   const chip = $("#trainingChip");
   chip.className = "chip " + p.kind;
-  chip.textContent = p.kind === "gym" ? `${GYM[p.key].day} · 헬스 ${p.key}` : p.kind === "run" ? `${DOW[weekday(d)]} · 러닝` : "일 · 휴식";
+  chip.textContent = `${DOW[weekday(d)]} · ${planShort(p)}`;
   $("#trainingH").textContent = p.kind === "gym" ? `운동 · ${GYM[p.key].title}` : p.kind === "run" ? "운동 · 러닝" : "운동 · 휴식";
+  const check = weekday(d) !== 0 ? "" : "2분만 주간 점검을 해 보세요. 판정은 아래 ‘이번 주’에 있고, 규칙은 미리 정해 둔 것이니 하루 체중이 아니라 규칙을 따르세요."
+    + (backupDue() ? " 점검하는 김에 계획 탭에서 백업도 내보내 두세요." : "");
   if (p.kind === "gym") renderGym(box, d, p.key);
   else if (p.kind === "run") renderRun(box, d);
-  else box.append(h("p", null, "휴식일이에요. 가벼운 산책은 좋아요. 2분만 주간 점검을 해 보세요. 판정은 아래 ‘이번 주’에 있고, 규칙은 미리 정해 둔 것이니 하루 체중이 아니라 규칙을 따르세요."
-    + (backupDue() ? " 점검하는 김에 계획 탭에서 백업도 내보내 두세요." : "")));
+  else box.append(h("p", null, "휴식일이에요. 가벼운 산책은 좋아요. " + (check || "주간 점검은 일요일에 해요.")));
+  if (check && p.kind !== "rest") box.append(h("p", { class: "small muted mt-14" }, "일요일이에요. " + check));
+}
+/* notes that depend on what the next day holds, so they stay true whatever days the person picked */
+function gymNote(key, d) {
+  const next = planFor(addDays(d, 1));
+  if (key === "C") return "가장 무거운 날이에요." + (next.kind === "run" ? " 내일 러닝은 가볍게 하세요." : next.kind === "rest" ? " 내일은 쉬어요." : "") + " 천국의 계단은 가볍게.";
+  if (key === "B" && next.kind === "run") return "다리는 적당히: 내일 러닝이 있어요.";
+  return "";
 }
 function renderGym(box, d, key) {
   const plan = GYM[key], doc = state.docs.get("gym_" + d);
@@ -598,7 +637,7 @@ function renderGym(box, d, key) {
   const ro = !canWrite() || isFuture(d);
   box.append(h("p", { class: "flow small" },
     h("b", null, "천국의 계단 5분 가볍게"), " → 웨이트 약 45분 → ", h("b", null, "천국의 계단 15분"),
-    plan.note ? h("span", { class: "muted" }, " · " + plan.note) : null));
+    gymNote(key, d) ? h("span", { class: "muted" }, " · " + gymNote(key, d)) : null));
   box.append(h("p", { class: "small muted" }, "세트마다 1–3회 여유를 남기고 멈추세요. 짝지은 운동(A1/A2)은 번갈아 하며 사이에 60–90초, 큰 운동은 2–3분 쉬세요. 기구 단위가 다르면 운동마다 kg/lb를 바꾸세요."));
   for (const ex of plan.items) {
     const last = lastSets(ex.id, d), up = last && topHit(ex, last.sets);
@@ -672,9 +711,11 @@ function flushGym() {
 function renderRun(box, d) {
   const r = state.docs.get("run_" + d) || {};
   const ro = !canWrite() || isFuture(d);
-  box.append(h("p", { class: "small muted" }, weekday(d) === 1
-    ? "일요일에 쉬어서 다리가 가벼울 거예요."
-    : "웨이트 다음 날 러닝이에요. 다리가 무거우면 건너뛰지 말고 가볍게 뛰세요."));
+  const prev = planFor(addDays(d, -1));
+  box.append(h("p", { class: "small muted" }, prev.kind === "rest" ? "어제 쉬어서 다리가 가벼울 거예요."
+    : prev.kind === "gym" && prev.key === "C" ? "하체 운동 다음 날이에요. 오늘은 대화할 수 있을 만큼 가볍게 뛰세요."
+    : prev.kind === "gym" ? "웨이트 다음 날 러닝이에요. 다리가 무거우면 건너뛰지 말고 가볍게 뛰세요."
+    : "어제도 뛰었어요. 오늘은 가볍게 뛰세요."));
   if (state.photo.ok && !ro) {
     box.append(h("div", { class: "row run-photo" },
       h("button", { class: "btn primary", type: "button", onclick: openRunPhoto }, "NRC 캡처로 기록"),
@@ -951,10 +992,10 @@ function renderWeek() {
   for (let i = 0; i < 7; i++) {
     const d = addDays(mon, i), p = planFor(d), ok = p.kind !== "rest" && sessionDone(d);
     if (ok) done++;
-    const st = p.kind === "rest" ? (d <= state.today ? "점검" : "휴식")
+    const st = p.kind === "rest" ? (weekday(d) === 0 && d <= state.today ? "점검" : "휴식")
       : ok ? "완료" : d < start ? "—" : d < state.today ? "놓침" : d === state.today ? "오늘" : "예정";
     list.append(h("li", { class: "wd" + (d === state.selected ? " sel" : "") },
-      h("button", { class: "wd-btn", type: "button", "aria-label": `${fmtDay(d)}: ${planLabel(p)}, ${st}`, onclick: () => select(d) },
+      h("button", { class: "wd-btn", type: "button", "aria-label": `${fmtDay(d)}: ${planLabel(p, d)}, ${st}`, onclick: () => select(d) },
         h("span", { class: "wd-day" }, DOW[weekday(d)]),
         h("span", { class: "wd-plan" }, planShort(p)),
         h("span", { class: "wd-st st-" + ({ "완료": "done", "놓침": "missed", "오늘": "today" }[st] || "other") }, st))));
@@ -965,11 +1006,14 @@ function renderWeek() {
   const avg = key => mealDays.length ? mealDays.reduce((a, d) => a + sumOf(mealsOn(d), key), 0) / mealDays.length : null;
   const weighIns = past.filter(d => state.docs.has("weight_" + d)).length;
   $("#weekStats").replaceChildren(...[
-    "운동 ", h("b", { class: "num" }, `${done}/6회`), " · 체중 기록 ", h("b", { class: "num" }, `${weighIns}/${past.length || 7}일`),
+    "운동 ", h("b", { class: "num" }, `${done}/${weekSessions(weekPlan(mon).days)}회`), " · 체중 기록 ", h("b", { class: "num" }, `${weighIns}/${past.length || 7}일`),
     ...(mealDays.length
       ? [" · 기록한 ", `${mealDays.length}일`, " 평균 ", h("b", { class: "num" }, `${fmtInt(avg("kcal"))} kcal`), ", 단백질 ", h("b", { class: "num" }, `${fmtInt(avg("protein"))} g`)]
       : [" · 아직 식사 기록 없음"]),
   ]);
+  const edit = $("#weekEdit");
+  edit.disabled = !canWrite() || sun < state.today;
+  edit.textContent = thisWeek ? "이번 주 운동 요일 바꾸기" : mon > state.today ? "이 주 운동 요일 정하기" : "운동 요일 바꾸기";
   const finished = sun <= state.today;
   const end = finished ? sun : (state.selected <= state.today ? state.selected : state.today);
   const v = verdictAt(end), st = settings(), u = st.bodyUnit;
@@ -982,6 +1026,76 @@ function renderWeek() {
     `미리 정한 규칙 (일요일에 적용): 최근 14일 감량 속도가 주 ${fmtBand(st.rateMin)} ${u}보다 느리면 하루 약 ${fmtInt(st.step)} kcal 덜 먹고, ` +
     `주 ${fmtBand(st.rateMax)} ${u}보다 빠르면 하루 약 ${fmtInt(st.step)} kcal 더 먹어요. 그 사이면 그대로 유지해요.` +
     (v.r.perWeek != null ? ` 현재: ${fmtRate(v.r.perWeek)}.` : " " + rateWait(v.r));
+}
+
+/* ---------- choosing the week's training days (a Sunday card asks for next week; any week can be edited) ---------- */
+const DAY_OPTS = [["run", "러닝"], ["A", `헬스 A · ${GYM.A.title}`], ["B", `헬스 B · ${GYM.B.title}`], ["C", `헬스 C · ${GYM.C.title}`], ["rest", "휴식"]];
+const weekTitle = mon => { const t = mondayOf(state.today); return mon === t ? "이번 주" : mon === addDays(t, 7) ? "다음 주" : `${fmtMD(mon)} 주`; };
+function weekWarnings(days) {
+  const w = [];
+  if (!days.includes("rest")) w.push("쉬는 날이 하루도 없어요. 일주일에 하루는 쉬는 게 좋아요.");
+  for (let i = 0; i < 6; i++) if (days[i] === "C" && days[i + 1] === "run") w.push(`${DOW[(i + 2) % 7]}요일 러닝이 하체(C) 다음 날이에요. 그날은 가볍게 뛰거나 요일을 바꿔 보세요.`);
+  return w;
+}
+function openWeekEditor(mon) {
+  if (!canWrite() || addDays(mon, 6) < state.today) return;
+  const title = `${weekTitle(mon)} 운동 요일`, plan = weekPlan(mon);
+  openSheet(title, panel => {
+    const sum = h("p", { class: "small", id: "wkSum" }), warn = h("div", { id: "wkWarn" });
+    const msg = h("p", { class: "small muted", "aria-live": "polite" });
+    let past = 0;
+    const sels = plan.days.map((c, i) => {
+      const locked = addDays(mon, i) < state.today;
+      if (locked) past++;
+      const s = h("select", { id: `wk_${i}`, disabled: locked }, DAY_OPTS.map(([v, t]) => h("option", { value: v }, t)));
+      s.value = c;
+      return s;
+    });
+    const show = () => {
+      const days = sels.map(s => s.value), n = f => days.filter(f).length;
+      sum.textContent = `러닝 ${n(c => c === "run")}번 · 헬스 ${n(c => c === "A" || c === "B" || c === "C")}번 · 휴식 ${n(c => c === "rest")}번`;
+      warn.replaceChildren(...weekWarnings(days).map(t => h("p", { class: "warn-text small" }, t)));
+    };
+    for (const s of sels) s.addEventListener("change", show);
+    const saveBtn = h("button", { class: "btn primary", type: "button", id: "wkSave" }, "저장");
+    const reset = h("button", { class: "btn", type: "button", id: "wkReset" }, "원래 계획으로");
+    reset.addEventListener("click", () => { sels.forEach((s, i) => { if (!s.disabled) s.value = DEFAULT_WEEK[i]; }); show(); });
+    saveBtn.addEventListener("click", () => {
+      const days = sels.map(s => s.value);
+      saveBtn.disabled = true; sheetBusy = true;
+      save("week_" + mon, { kind: "week", date: mon, days, updatedAt: new Date().toISOString() })
+        .then(() => {
+          sheetBusy = false; closeSheet(true);
+          toast(`${title}을 저장했어요.` + (mealPlanDoc(mon) ? " 그 주 식단은 다시 만들면 바뀐 요일에 맞춰요." : ""));
+        })
+        .catch(() => { sheetBusy = false; saveBtn.disabled = false; msg.textContent = "저장하지 못했어요. 다시 시도하세요."; });
+    });
+    panel.append(
+      h("p", { class: "small muted" }, (plan.own ? "" : plan.from ? "지난번에 정한 요일로 채워 뒀어요. " : "원래 계획으로 채워 뒀어요. ")
+        + "요일마다 러닝, 헬스(A 상체 · B 전신 · C 하체), 휴식 중에 고르세요." + (past ? " 지난 날은 바꿀 수 없어요." : "")),
+      h("div", { class: "wk-list" }, sels.map((s, i) => h("div", { class: "wk-row" },
+        h("label", { for: `wk_${i}` }, h("b", null, DOW[(i + 1) % 7]), h("span", { class: "muted num" }, fmtMD(addDays(mon, i)))), s))),
+      sum, warn, h("div", { class: "row" }, saveBtn, reset), msg);
+    show();
+  });
+}
+function renderWeekPick() {
+  const box = $("#weekPick"), t = state.today, next = addDays(mondayOf(t), 7);
+  box.hidden = !(state.loaded && canWrite() && state.selected === t && weekday(t) === 0 && !weekPlan(next).own && lsGet(LS.weekPick) !== t);
+  if (box.hidden) return;
+  const cur = weekPlan(next);
+  $("#weekPickText").replaceChildren(`${fmtMD(next)}부터 한 주 동안 언제 뛰고 언제 헬스에 갈지 정하세요. 정하지 않으면 ${cur.from ? "지금 요일" : "원래 계획"}이 그대로 이어져요: `,
+    h("span", { class: "nowrap" }, weekLine(cur.days)), ".");
+}
+function renderPlanWeek() {
+  const ol = $("#planWeek");
+  if (!ol) return;
+  const mon = mondayOf(state.today), cur = weekPlan(mon), nx = weekPlan(addDays(mon, 7));
+  $("#planWeekH").textContent = `이번 주 (${fmtMD(mon)}–${fmtMD(addDays(mon, 6))})` + (cur.own ? "" : cur.from ? " · 지난번에 정한 요일" : " · 원래 계획");
+  ol.replaceChildren(...cur.days.map((c, i) => h("li", null, h("b", null, DOW[(i + 1) % 7]), h("span", null, planLabel(codePlan(c), addDays(mon, i))))));
+  $("#planNextLine").textContent = `다음 주: ${weekLine(nx.days)}` + (nx.own ? "" : " (아직 안 정했어요. 이대로 이어져요)");
+  $("#planWeekEdit").disabled = !canWrite();
+  $("#planNextEdit").disabled = !canWrite();
 }
 
 /* inbody (weight, skeletal muscle and body fat are stored in kg and shown in the body-weight unit) */
@@ -1224,8 +1338,14 @@ function buildPlan() {
     h("span", { class: "sr" }, repLabel(ex)))));
   body.append(
     sec("한 주 구성",
-      h("ol", { class: "plan-week" }, [1, 2, 3, 4, 5, 6, 0].map(w => h("li", null, h("b", null, DOW[w]), h("span", null, planLabel(planForWeekday(w)))))),
-      h("ul", null,
+      h("p", { class: "small muted", id: "planWeekH" }),
+      h("ol", { class: "plan-week", id: "planWeek" }),
+      h("p", { class: "small", id: "planNextLine" }),
+      h("div", { class: "row mt-10" },
+        h("button", { class: "btn small", type: "button", id: "planWeekEdit", onclick: () => openWeekEditor(mondayOf(state.today)) }, "이번 주 바꾸기"),
+        h("button", { class: "btn small", type: "button", id: "planNextEdit", onclick: () => openWeekEditor(addDays(mondayOf(state.today), 7)) }, "다음 주 정하기")),
+      h("ul", { class: "mt-14" },
+        h("li", null, "운동 요일은 매주 일요일에 다음 주 것을 정해요. 정하지 않으면 지난주 요일이 그대로 이어져요."),
         h("li", null, "헬스는 약 70분이에요. 천국의 계단 5분 가볍게 → 웨이트 약 45분 → 천국의 계단 15분. 유산소가 웨이트에 지장을 주지 않도록 웨이트를 먼저 해요."),
         h("li", null, "세트마다 1–3회 여유를 남기고 멈추세요. 큰 운동은 2–3분 쉬고, 짝지은 운동(A1/A2)은 번갈아 하며 사이에 60–90초 쉬세요."),
         h("li", null, "모든 세트가 반복 범위 상단에 닿으면 다음엔 가장 작은 단위로 무게를 올리세요. 운동 탭에서 알려 줘요."),
@@ -1244,17 +1364,17 @@ function buildPlan() {
         h("li", null, "음료, 소스, 반찬도 화면에 담으세요."),
         h("li", null, "카메라로 안 보이는 건 메모로 남기세요. 기름, 설탕, 소스, 실제로 먹은 양이요."),
         h("li", null, "포장 식품은 영양성분표를 찍으세요."))),
-    sec(`헬스 A · ${GYM.A.title} (화)`, exList("A")),
-    sec(`헬스 B · ${GYM.B.title} (목)`, h("p", { class: "small muted" }, GYM.B.note), exList("B")),
-    sec(`헬스 C · ${GYM.C.title} (토)`, h("p", { class: "small muted" }, GYM.C.note), exList("C")),
+    sec(`헬스 A · ${GYM.A.title}`, exList("A")),
+    sec(`헬스 B · ${GYM.B.title}`, h("p", { class: "small muted" }, GYM.B.note), exList("B")),
+    sec(`헬스 C · ${GYM.C.title}`, h("p", { class: "small muted" }, GYM.C.note), exList("C")),
     sec("인바디 검사",
       h("ul", null,
         h("li", null, "매번 같은 방법으로 재세요. 먹기 전·운동 전, 화장실에 다녀온 뒤, 몇 분 서 있다가, 가능하면 같은 시간대에요."),
         h("li", null, "4주에 한 번 정도면 충분해요. 결과지 사진으로 기록하면 저장 전에 숫자를 확인할 수 있어요."),
         h("li", null, "체중만 보지 말고 골격근량과 체지방량을 같이 보세요. 체지방이 줄면서 근육이 유지되면 잘 되고 있는 거예요."))),
-    sec("러닝 (월·수·금)",
+    sec("러닝",
       h("ul", null,
-        h("li", null, "수요일과 금요일은 웨이트 다음 날이에요. 다리가 무거운 날은 건너뛰지 말고 가볍게 뛰세요."),
+        h("li", null, "웨이트 다음 날 러닝은 다리가 무거울 수 있어요. 건너뛰지 말고 가볍게 뛰세요. 하체(C) 다음 날이면 특히 그래요."),
         h("li", null, "러닝이 끝나면 시간과 거리를 입력하세요. API 키를 넣었다면 NRC 요약 화면 캡처로 기록할 수도 있어요."),
         h("li", null, "시간과 거리만 있어도 한 주가 채워지는 게 보여요."))));
 }
@@ -2840,11 +2960,11 @@ function openCompare(pose, aDate, bDate) {
 }
 
 /* ---------- backup ---------- */
-const KINDS = ["meal", "weight", "gym", "run", "inbody", "body", "mealplan"];
-const KIND_KO = { meal: "식사", weight: "체중", gym: "헬스", run: "러닝", inbody: "인바디", body: "몸 변화", mealplan: "식단표" };
-const ID_RE = /^(settings|profile|(weight|gym|run|inbody|body|mealplan)_(\d{4}-\d{2}-\d{2})|meal_(\d{4}-\d{2}-\d{2})_\d{4}_[a-z0-9]{1,12})$/;
+const KINDS = ["meal", "weight", "gym", "run", "inbody", "body", "mealplan", "week"];
+const KIND_KO = { meal: "식사", weight: "체중", gym: "헬스", run: "러닝", inbody: "인바디", body: "몸 변화", mealplan: "식단표", week: "운동 요일" };
+const ID_RE = /^(settings|profile|(weight|gym|run|inbody|body|mealplan|week)_(\d{4}-\d{2}-\d{2})|meal_(\d{4}-\d{2}-\d{2})_\d{4}_[a-z0-9]{1,12})$/;
 function kindCounts(docs) {
-  const c = { meal: 0, weight: 0, gym: 0, run: 0, inbody: 0, body: 0, mealplan: 0, settings: 0, profile: 0 };
+  const c = { meal: 0, weight: 0, gym: 0, run: 0, inbody: 0, body: 0, mealplan: 0, week: 0, settings: 0, profile: 0 };
   for (const d of docs.values()) if (d && d.kind in c) c[d.kind]++;
   return c;
 }
@@ -3136,6 +3256,9 @@ function wire() {
   $("#nowBtn").addEventListener("click", openNow);
   $("#checkinBtn").addEventListener("click", () => openBodyEntry(state.today));
   $("#checkinClose").addEventListener("click", () => { lsSet(LS.checkin, state.today); renderCheckin(); });
+  $("#weekPickBtn").addEventListener("click", () => openWeekEditor(addDays(mondayOf(state.today), 7)));
+  $("#weekPickClose").addEventListener("click", () => { lsSet(LS.weekPick, state.today); renderWeekPick(); });
+  $("#weekEdit").addEventListener("click", () => openWeekEditor(mondayOf(state.selected)));
   $("#updateBtn").addEventListener("click", () => {
     if (!$("#sheet").hidden) { toast("열린 창을 닫은 뒤 다시 누르세요."); return; }
     location.reload();
@@ -3263,6 +3386,7 @@ async function start() {
   }
   state.loaded = true;
   trendCache = null;
+  weekCache = null;
   renderAll();
 }
 
