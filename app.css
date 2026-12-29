@@ -537,6 +537,25 @@ button.mp-main { appearance: none; border: 0; background: none; padding: 0; colo
 .dt-shape b { color: var(--ink); font-weight: 700; margin-right: 2px; }
 .now-btn { justify-self: start; margin-top: 2px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .now-goal { font: 600 15px/1.4 var(--font-sys); }
+.rp-target { display: grid; gap: 7px; margin: 10px 0 14px; padding: 12px 13px; border-radius: 14px; background: var(--accent-soft); }
+.rp-goal { display: grid; gap: 6px; }
+.rp-goal label { font: 600 14px/1.4 var(--font-sys); }
+.rp-now { display: grid; gap: 7px; margin-top: 12px; padding: 12px 13px; border-radius: 14px; background: var(--accent-soft); font-size: 14px; }
+.rp-week li { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.rp-week li:first-child { border-top: 0; }
+.rp-day { font-weight: 700; }
+.rp-main { display: grid; gap: 2px; }
+.rp-main b { font-size: 15px; }
+.rp-main small, .rp-weeks small, .rp-log small { font-size: 13px; color: var(--muted); }
+.rp-week .wd-st { font-size: 12px; }
+.rp-weeks { margin-bottom: 8px; }
+.rp-weeks li { display: grid; grid-template-columns: 6.6em 4.4em minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.rp-log { margin-bottom: 10px; }
+.rp-log li { border-top: 1px solid var(--line); }
+.rp-log button { width: 100%; min-height: 44px; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; text-align: left; display: grid; gap: 2px; cursor: pointer; }
+#rpRules .tip-list { margin-bottom: 10px; }
+#runPlanBody p + .model-more { margin-top: 12px; }
+#rpLog .row { margin-bottom: 14px; }
 .wk-list { display: grid; gap: 8px; margin: 10px 0 8px; }
 .wk-row { display: grid; grid-template-columns: 6.6em minmax(0, 1fr); gap: 10px; align-items: center; }
 .wk-row label { display: flex; align-items: baseline; gap: 6px; font-size: 15px; white-space: nowrap; }

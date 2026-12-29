@@ -346,7 +346,7 @@ function askPersist() {
   persistAsked = true;
   navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {});
 }
-function changed() { trendCache = null; weekCache = null; renderAll(); }
+function changed() { trendCache = null; weekCache = null; runCache = null; renderAll(); }
 async function storePut(id, body) {
   try { await state.store.put(id, body); } catch (e) { throw storeErr(e); }
   state.docs.set(id, body);
@@ -423,6 +423,7 @@ function renderAll() {
   renderCheckin();
   renderWeekPick();
   renderPlanWeek();
+  renderRunPlan();
   if (!trainingBusy()) renderTraining();
 }
 
@@ -711,11 +712,13 @@ function flushGym() {
 function renderRun(box, d) {
   const r = state.docs.get("run_" + d) || {};
   const ro = !canWrite() || isFuture(d);
-  const prev = planFor(addDays(d, -1));
-  box.append(h("p", { class: "small muted" }, prev.kind === "rest" ? "어제 쉬어서 다리가 가벼울 거예요."
+  const prev = planFor(addDays(d, -1)), target = runFor(d), fast = !!target && isFast(target);
+  box.append(h("p", { class: "small muted", id: "runNoteTop" }, prev.kind === "rest" ? "어제 쉬어서 다리가 가벼울 거예요."
     : prev.kind === "gym" && prev.key === "C" ? "하체 운동 다음 날이에요. 오늘은 대화할 수 있을 만큼 가볍게 뛰세요."
+    : fast ? (prev.kind === "gym" ? "웨이트 다음 날 러닝이에요. " : "이틀 연속 러닝이에요. ") + "다리가 무거우면 빠른 구간은 빼고 가볍게만 뛰세요."
     : prev.kind === "gym" ? "웨이트 다음 날 러닝이에요. 다리가 무거우면 건너뛰지 말고 가볍게 뛰세요."
-    : "어제도 뛰었어요. 오늘은 가볍게 뛰세요."));
+    : "이틀 연속 러닝이에요. 오늘은 가볍게 뛰세요."));
+  if (target) box.append(runTarget(target, d));
   if (state.photo.ok && !ro) {
     box.append(h("div", { class: "row run-photo" },
       h("button", { class: "btn primary", type: "button", onclick: openRunPhoto }, "NRC 캡처로 기록"),
@@ -724,7 +727,7 @@ function renderRun(box, d) {
   const minutes = h("input", { id: "runMin", inputmode: "numeric", autocomplete: "off", placeholder: "30", value: num(r.minutes) ?? "", disabled: ro });
   const km = h("input", { id: "runKm", inputmode: "decimal", autocomplete: "off", placeholder: "4.5", value: num(r.km) ?? "", disabled: ro });
   const effort = h("select", { id: "runEffort", disabled: ro },
-    [["easy", "가볍게"], ["moderate", "보통"], ["hard", "힘들게"]].map(([v, t]) => h("option", { value: v, selected: (r.effort || "easy") === v }, t)));
+    [["easy", "가볍게"], ["moderate", "보통"], ["hard", "힘들게"]].map(([v, t]) => h("option", { value: v, selected: (r.effort || plannedEffort(d)) === v }, t)));
   const note = h("input", { id: "runNote", autocomplete: "off", placeholder: "선택", value: str(r.note, 200), disabled: ro });
   const btn = h("button", { class: "btn primary", type: "submit", disabled: ro }, r.date ? "러닝 수정" : "러닝 저장");
   const msg = h("p", { class: "small muted wide", "aria-live": "polite" }, ro && isFuture(d) ? "그날이 되면 기록할 수 있어요." : r.date ? "저장됨." : "");
@@ -742,6 +745,297 @@ function renderRun(box, d) {
       .finally(() => { btn.disabled = false; });
   });
   box.append(form);
+}
+
+/* ---------- running plan: an easy 10 km, built from the person's own runs ----------
+   Everything is worked out here from the run log. A week's plan uses only the runs before that week, so it does not
+   shift while the week is going on, and the next week always starts from what was really run.
+   - Fitness: the Daniels–Gilbert running equations. An easy run is read as 70% of VO2max (inside Daniels' easy zone,
+     59–74%), a moderate one as 80%, a hard one as an all-out effort. A recorded average heart rate decides the
+     effort instead of the label (HRmax = 208 − 0.7 × age, Tanaka 2001).
+   - Distance: no run goes past 110% of the longest run of the last 30 days. In a study of 5,205 runners, runs beyond
+     that brought clearly more overuse injuries (Frandsen et al., BJSM 2025).
+   - Effort: at most one faster session a week, its hard part near Daniels' limits (10% of the week's km at threshold
+     pace, 8% at interval pace). Everything else is easy: talking in sentences should be possible. */
+const RUN_PACES = [5.5, 6, 6.5, 7, 7.5], RUN_PACE_DEF = 6.5, RUN_GOAL_KM = 10;
+const runGoal = () => { const v = num((state.docs.get("settings") || {}).runGoalPace); return RUN_PACES.includes(v) ? v : RUN_PACE_DEF; };
+const fmtPace = p => { const s = Math.round(p * 60); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+const fmtPace5 = p => fmtPace(Math.round(p * 12) / 12);   /* to the nearest 5 seconds */
+const fmtKm = km => `${+km.toFixed(1)} km`;
+const floor1 = v => Math.floor(v * 10 + 1e-6) / 10;
+const EFFORT_KO = { easy: "가볍게", moderate: "보통", hard: "힘들게" };
+const STEADY_SHARE = { easy: 0.7, moderate: 0.8 };
+
+const vo2At = v => -4.6 + 0.182258 * v + 0.000104 * v * v;   /* ml/kg/min at v metres a minute */
+const vo2Share = min => 0.8 + 0.1894393 * Math.exp(-0.012778 * min) + 0.2989558 * Math.exp(-0.1932605 * min);
+const paceAt = (vdot, share) => (2000 * 0.000104) / (Math.sqrt(0.182258 ** 2 + 4 * 0.000104 * (4.6 + vdot * share)) - 0.182258);
+function time10(vdot) {
+  let lo = 20, hi = 200;
+  for (let i = 0; i < 40; i++) { const t = (lo + hi) / 2; if (vo2At(10000 / t) / vo2Share(t) > vdot) lo = t; else hi = t; }
+  return (lo + hi) / 2;
+}
+const goalVdot = pace => vo2At(1000 / pace) / 0.74;   /* the fitness at which this pace is still inside the easy zone */
+
+function readRun(r, age) {
+  const km = num(r.km) || 0, min = num(r.minutes) || 0, pace = km && min ? min / km : null;
+  const hr = inRange(r.avgHr, 60, 230), share = hr && age ? hr / (208 - 0.7 * age) : null;
+  const label = EFFORT_KO[r.effort] ? r.effort : "easy";
+  const effort = share == null ? label : share >= 0.88 ? "hard" : share >= 0.8 ? "moderate" : "easy";
+  const usable = pace && pace >= 3 && pace <= 12 && km >= 2 && min >= 10;
+  const odd = !!pace && (pace < 2.5 || pace > 20);   /* nobody runs like that: a misread or mistyped number, so it feeds nothing */
+  return { date: r.date, km: odd ? 0 : km, shown: km, min, pace, odd, effort, byHr: share != null, vdot: usable ? vo2At(1000 / pace) / (effort === "hard" ? vo2Share(min) : STEADY_SHARE[effort]) : null };
+}
+let runCache = null;
+function runLog() {
+  if (!runCache) {
+    const age = profile().age;
+    runCache = docsOf("run").filter(r => isYmd(r.date) && (num(r.km) > 0 || num(r.minutes) > 0)).map(r => readRun(r, age)).sort((a, b) => a.date.localeCompare(b.date));
+  }
+  return runCache;
+}
+/* the middle of the steady runs of the last 6 weeks, or the best hard run of the last 8 if that shows more */
+function runFitness(runs, before) {
+  const pick = (n, hard) => runs.filter(r => r.vdot && r.date < before && daysBetween(r.date, before) <= n && (r.effort === "hard") === hard).map(r => r.vdot).sort((a, b) => a - b);
+  const s = pick(42, false), h = pick(56, true), m = s.length >> 1;
+  const v = Math.max(s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : 0, h.length ? h[h.length - 1] : 0);
+  return v > 0 ? clampTo(v, 15, 80) : null;
+}
+function runBase(all, mon) {
+  const runs = all.filter(r => r.km);
+  let past = runs.filter(r => r.date < mon);
+  /* a first week, or the first after a month off, has nothing to build on, so it also uses its own runs so far */
+  if (!past.some(r => daysBetween(r.date, mon) <= 30)) past = runs.filter(r => r.date < addDays(mon, 7));
+  const within = n => past.filter(r => daysBetween(r.date, mon) <= n);
+  const longest = a => a.reduce((m, r) => Math.max(m, r.km), 0), total = a => a.reduce((s, r) => s + r.km, 0);
+  const weeks = past.length ? clampTo(Math.ceil(daysBetween(past[0].date, mon) / 7), 1, 4) : 1;
+  return {
+    longest: longest(within(30)), older: longest(within(120)), avg: total(within(28)) / weeks, count: within(28).length,
+    vol: [1, 2, 3].map(i => total(runs.filter(r => r.date >= addDays(mon, -7 * i) && r.date < addDays(mon, -7 * (i - 1))))),
+  };
+}
+/* one faster session: 10 minutes easy, the hard part, 5 minutes easy */
+function fastRun(vdot, weekKm, cap, tempo) {
+  const e = paceAt(vdot, 0.7), p = paceAt(vdot, tempo ? 0.86 : 0.97);
+  if (tempo) { const mins = Math.round(clampTo(0.1 * weekKm * p, 8, 20)); return { type: "tempo", mins, p, km: Math.min(cap, round1(15 / e + mins / p)) }; }
+  const reps = Math.round(clampTo((0.08 * weekKm * p) / 2, 3, 6));
+  return { type: "interval", reps, p, km: Math.min(cap, round1(15 / e + (2 * reps) / p + (2 * reps) / (e * 1.15))) };
+}
+function planRuns(runs, mon, fitness) {
+  const today = state.today, days = weekPlan(mon).days, at = i => addDays(mon, i);
+  const code = i => (i < 0 ? weekPlan(addDays(mon, -7)).days[6] : i > 6 ? weekPlan(addDays(mon, 7)).days[0] : days[i]);
+  const idx = days.map((c, i) => (c === "run" ? i : -1)).filter(i => i >= 0);
+  const b = runBase(runs, mon), fit = fitness || runFitness(runs, mon) || runFitness(runs, addDays(mon, 7));
+  /* after three weeks of steady growth, one lighter week */
+  const light = Math.min(...b.vol) > 0.75 * Math.max(...b.vol) && b.vol[0] > 1.05 * b.vol[2];
+  const reached = b.longest >= RUN_GOAL_KM - 0.05, odd = Math.round(daysBetween("2024-01-01", mon) / 7) % 2 === 1;
+  let long = !b.longest ? (b.older ? clampTo(round1(b.older / 2), 3, 6) : 3)
+    : b.longest < 3 ? 3
+    : !reached ? Math.min(RUN_GOAL_KM, floor1(b.longest * 1.1))
+    : odd ? RUN_GOAL_KM : Math.min(12, floor1(b.longest * 1.1));   /* a little past 10 km makes 10 km feel shorter */
+  if (light) long = reached ? 8 : Math.max(2, round1(b.longest * 0.7));
+
+  /* the long run goes after a rest day and away from leg day; one that was missed moves to a later run day */
+  const best = (list, f) => list.reduce((m, i) => (m == null || f(i) > f(m) ? i : m), null);
+  const longScore = i => (code(i - 1) === "rest" ? 3 : 0) - (code(i - 1) === "C" ? 4 : 0) - (code(i - 1) === "run" ? 1 : 0) + (code(i + 1) === "rest" ? 1 : 0) - (code(i + 1) === "C" ? 1 : 0) + (i > 4 ? 1 : 0) + i / 100;
+  const logged = new Map(runs.filter(r => !r.sim && r.date >= mon && r.date < at(7)).map(r => [r.date, r]));
+  let li = best(idx, longScore), moved = false;
+  const doneLong = [...logged.values()].find(r => r.km ? r.km >= long * 0.9 : li != null && r.date === at(li));
+  if (doneLong) li = daysBetween(mon, doneLong.date);
+  else if (li != null && (at(li) < today || logged.has(at(li)))) {
+    const open = idx.filter(i => at(i) >= today && !logged.has(at(i)) && code(i - 1) !== "C");
+    if (open.length) { li = best(open, longScore); moved = true; }
+  }
+  const rest = idx.filter(i => i !== li);
+  /* a faster session never sits beside the long run or right after leg day; at the edges of the week any run
+     on last Sunday or next Monday keeps it away, since that one may be the long run */
+  const ranSunday = runs.some(r => r.date === at(-1));
+  const fastOk = i => (li == null || Math.abs(i - li) !== 1) && code(i - 1) !== "C" && !(i === 0 && ranSunday) && !(i === 6 && code(7) === "run");
+  const fastScore = i => (code(i - 1) === "rest" ? 1 : 0) - (code(i - 1) === "run" ? 1 : 0) - (code(i + 1) === "C" ? 1 : 0) - i / 100;
+  const ready = !light && fit && b.longest >= 4 && b.count >= 6;
+  const fi = ready ? best(rest.filter(i => fastOk(i) && (!moved || at(i) >= today)), fastScore) : null;
+
+  /* easy runs are shorter than the long one, and the week stays near what the last four averaged */
+  let easy = rest.map((_, k) => Math.max(2, round1(long * Math.max(0.4, 0.65 - 0.05 * k))));
+  const sum = easy.reduce((a, x) => a + x, 0), room = b.avg ? Math.max(b.avg * 1.3 - long, 2 * easy.length) : Infinity;
+  if (sum > room) easy = easy.map(x => Math.max(2, floor1((x * room) / sum)));
+  const weekKm = long + easy.reduce((a, x) => a + x, 0);
+  /* one change at a time: no faster session in a week that is already much longer than usual */
+  const quick = fi == null ? null : fastRun(fit, weekKm, long, odd);
+  const useFast = !!quick && weekKm - easy[rest.indexOf(fi)] + quick.km <= 1.4 * b.avg;
+  const sessions = idx.map(i => {
+    const s = { date: at(i), type: "easy", km: long, lo: fit ? paceAt(fit, 0.74) : null, hi: fit ? paceAt(fit, 0.65) : null };
+    if (i === li) return Object.assign(s, { type: "long", first: !b.longest });
+    s.km = easy[rest.indexOf(i)];
+    return i === fi && useFast ? Object.assign(s, quick) : s;
+  });
+  return { sessions, long, light, moved, reached, total: sessions.reduce((a, s) => a + s.km, 0) };
+}
+/* pretends the sessions still ahead are run as planned, to look further into the future */
+function asPlanned(runs, plan) {
+  const add = plan.sessions.filter(s => s.date >= state.today && !runs.some(r => r.date === s.date)).map(s => ({ date: s.date, km: s.km, sim: true }));
+  return [...runs, ...add].sort((a, b) => a.date.localeCompare(b.date));
+}
+function runPlanFor(mon) {
+  let runs = runLog();
+  const now = mondayOf(state.today), fit = runFitness(runs, addDays(state.today, 1));
+  for (let m = now; m < mon; m = addDays(m, 7)) runs = asPlanned(runs, planRuns(runs, m, m === now ? null : fit));
+  return planRuns(runs, mon, mon > now ? fit : null);
+}
+const runFor = d => runPlanFor(mondayOf(d)).sessions.find(s => s.date === d) || null;
+/* the weeks until the first 10 km if the plan is followed */
+function runForecast() {
+  let runs = runLog();
+  const fit = runFitness(runs, addDays(state.today, 1)), weeks = [];
+  for (let w = 0, mon = mondayOf(state.today); w < 52; w++, mon = addDays(mon, 7)) {
+    const p = planRuns(runs, mon, w ? fit : null), fast = p.sessions.find(isFast);
+    const hit = p.sessions.find(s => s.date >= state.today && s.km >= RUN_GOAL_KM);
+    weeks.push({ mon, long: p.long, total: p.total, runs: p.sessions.length, light: p.light, fast: fast ? fast.type : null });
+    if (hit) return { weeks, date: hit.date };
+    runs = asPlanned(runs, p);
+  }
+  return { weeks, date: null };
+}
+
+const RUN_KO = { long: "긴 러닝", easy: "편한 러닝", tempo: "템포 러닝", interval: "인터벌" };
+const isFast = s => s.type === "tempo" || s.type === "interval";
+const runTitle = s => `${RUN_KO[s.type]} ${isFast(s) ? "약 " : ""}${fmtKm(s.km)}`;
+const runPace = s => (s.lo ? `${fmtPace5(s.lo)}–${fmtPace5(s.hi)}/km` : "");
+/* the effort a planned session is normally logged with */
+const plannedEffort = d => ({ tempo: "moderate", interval: "hard" })[(runFor(d) || {}).type] || "easy";
+function runSteps(s) {
+  const e = s.lo ? ` (${runPace(s)})` : "";
+  if (s.type === "tempo") return [`10분 가볍게${e}`, `${s.mins}분 조금 힘들게 (${fmtPace5(s.p)}/km 안팎). 짧은 문장만 겨우 나오는 정도예요.`, "5분 가볍게 마무리"];
+  if (s.type === "interval") return [`10분 가볍게${e}`, `2분 빠르게(${fmtPace5(s.p)}/km 안팎) + 2분 천천히, ${s.reps}번. 전력 질주가 아니라 끝까지 같은 속도로 뛰세요.`, "5분 가볍게 마무리"];
+  return [
+    (s.lo ? `${runPace(s)} 정도로, ` : "") + "옆 사람과 문장으로 말할 수 있게 뛰세요. 숨이 차면 페이스와 상관없이 늦추세요.",
+    s.type === "long" ? (s.first ? "거리를 채우는 게 먼저예요. 걷기를 섞어도 괜찮아요." : "거리를 채우는 게 먼저예요. 힘들면 잠깐 걸어도 괜찮아요.") : "",
+  ].filter(Boolean);
+}
+function runTarget(s, d) {
+  return h("div", { class: "rp-target", id: "runTarget" },
+    h("b", null, `${d === state.today ? "오늘" : fmtDay(d)} 목표: ${runTitle(s)}`),
+    h("ul", { class: "tip-list" }, runSteps(s).map(t => h("li", null, t))));
+}
+/* add a run on any day, or correct one: the plan is only as good as the log behind it */
+function openRunForm(d) {
+  const r = (d && state.docs.get("run_" + d)) || {};
+  openSheet(d ? `${fmtDay(d)} 러닝 고치기` : "러닝 기록 추가", panel => {
+    const date = h("input", { id: "rfDate", type: "date", value: d || state.today, max: state.today, disabled: !!d });
+    const min = h("input", { id: "rfMin", inputmode: "decimal", autocomplete: "off", placeholder: "35", value: num(r.minutes) ?? "" });
+    const km = h("input", { id: "rfKm", inputmode: "decimal", autocomplete: "off", placeholder: "5.0", value: num(r.km) ?? "" });
+    const effort = h("select", { id: "rfEffort" }, Object.entries(EFFORT_KO).map(([v, t]) => h("option", { value: v }, t)));
+    effort.value = EFFORT_KO[r.effort] ? r.effort : plannedEffort(d || state.today);
+    const ok = h("button", { class: "btn primary", type: "submit", id: "rfSave" }, "저장");
+    const del = d ? h("button", { class: "btn danger", type: "button", id: "rfDel" }, "이 러닝 삭제") : null;
+    const msg = h("p", { class: "small muted wide", "aria-live": "polite" });
+    const hint = () => { msg.textContent = !d && state.docs.has("run_" + date.value) ? `${fmtDay(date.value)}에 저장된 러닝을 대체해요.` : ""; };
+    date.addEventListener("change", hint); hint();
+    const form = h("form", { class: "est-grid" }, field("rfDate", "날짜", date), field("rfEffort", "강도", effort), field("rfMin", "시간 (분)", min), field("rfKm", "거리 (km)", km),
+      h("p", { class: "small muted wide" }, "가볍게: 말이 편하게 나왔어요 · 보통: 짧은 문장만 나왔어요 · 힘들게: 거의 전력이었어요." + (inRange(r.avgHr, 60, 230) && profile().age ? ` 이 러닝은 평균 심박 ${Math.round(num(r.avgHr))}(으)로 강도를 계산해요.` : "")),
+      msg, h("div", { class: "wide row" }, ok, del));
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      const day = date.value, m = inRange(min.value, 1, 600), k = inRange(km.value, 0.1, 100);
+      if (!isYmd(day) || day > state.today) { msg.textContent = "미래가 아닌 날짜를 고르세요."; return; }
+      if (m == null || k == null) { msg.textContent = "시간과 거리를 모두 입력하세요. 계획을 세우려면 둘 다 필요해요."; return; }
+      ok.disabled = true; sheetBusy = true;
+      const same = num(r.minutes) === m && num(r.km) === k;
+      save("run_" + day, Object.assign({}, d ? r : {}, { kind: "run", date: day, minutes: m, km: k, effort: effort.value, pace: same ? r.pace || null : null, note: str(r.note, 200), source: d ? r.source || "manual" : "manual", updatedAt: new Date().toISOString() }))
+        .then(() => { sheetBusy = false; closeSheet(true); toast("러닝을 저장했어요. 다음 계획에 반영돼요."); })
+        .catch(() => { sheetBusy = false; ok.disabled = false; msg.textContent = "저장하지 못했어요. 다시 시도하세요."; });
+    });
+    if (del) {
+      let armed = false;
+      del.addEventListener("click", () => {
+        if (!armed) { armed = true; del.textContent = "한 번 더 누르면 삭제"; return; }
+        del.disabled = true; sheetBusy = true;
+        removeDoc("run_" + d).then(() => { sheetBusy = false; closeSheet(true); toast("러닝을 삭제했어요."); })
+          .catch(() => { sheetBusy = false; del.disabled = false; msg.textContent = "삭제하지 못했어요. 다시 시도하세요."; });
+      });
+    }
+    panel.append(form);
+  });
+}
+function renderRunPlan() {
+  const box = $("#runPlanBody"), chip = $("#runPlanChip"), log = runLog(), today = state.today, goal = runGoal();
+  const open = id => { const e = $("#" + id); return !!e && e.open; };
+  const keep = { weeks: open("rpWeeks"), log: open("rpLog"), rules: open("rpRules") };
+  const recent = log.filter(r => daysBetween(r.date, today) >= 0 && daysBetween(r.date, today) <= 30);
+  const longest = recent.reduce((m, r) => Math.max(m, r.km), 0), fit = runFitness(log, addDays(today, 1));
+  const easy10 = log.filter(r => daysBetween(r.date, today) >= 0 && daysBetween(r.date, today) <= 60 && r.km >= RUN_GOAL_KM - 0.05 && r.effort === "easy" && r.pace && r.pace <= goal + 5 / 60).length;
+  const paceOk = !!fit && fit >= goalVdot(goal);
+  chip.className = "chip " + (easy10 ? "hold" : "run");
+  chip.textContent = !log.length ? "기록 기다리는 중" : easy10 >= 3 ? "편한 10 km 완성" : easy10 ? "목표 페이스로 성공" : longest < RUN_GOAL_KM - 0.05 ? "거리 늘리는 중" : paceOk ? "10 km 다지는 중" : "속도 올리는 중";
+
+  const sel = h("select", { id: "rpGoal", disabled: !canWrite() }, RUN_PACES.map(p => h("option", { value: String(p) }, `${fmtPace(p)}/km · 10 km ${Math.round(p * 10)}분`)));
+  sel.value = String(goal);
+  sel.addEventListener("change", () => { saveSettings({ runGoalPace: Number(sel.value) }).then(() => toast("목표 페이스를 저장했어요.")).catch(() => {}); });
+  const bar = h("i", null);
+  bar.style.width = `${Math.min(100, Math.round((longest / RUN_GOAL_KM) * 100))}%`;
+  const now = [h("p", null, "최근 30일 가장 긴 러닝 ", h("span", { class: "nowrap" }, h("b", { class: "num", id: "rpLongest" }, fmtKm(longest)), " / 10 km")), h("div", { class: "bar goal" }, bar)];
+  if (fit) now.push(
+    h("p", { id: "rpPace" }, "지금 편한 페이스 ", h("b", { class: "num" }, `${fmtPace5(paceAt(fit, 0.74))}–${fmtPace5(paceAt(fit, 0.65))}`), "/km ", h("span", { class: "nowrap" }, `→ 목표 ${fmtPace(goal)}/km`)),
+    h("p", { class: "small muted", id: "rpTen" }, `힘껏 뛰면 10 km 약 ${Math.round(time10(fit))}분으로 예상돼요. ` + (easy10 >= 3
+      ? `최근 60일 동안 이 페이스로 10 km를 편하게 ${easy10}번 뛰었어요. 더 빠른 목표로 올려도 좋아요.`
+      : paceOk ? (longest < RUN_GOAL_KM - 0.05 ? "목표 페이스가 이미 편한 범위에 들어와서, 거리만 늘리면 돼요."
+        : `이 페이스로 10 km를 편하게 3번 뛰면 완성이에요. 지금까지 ${easy10}번 했어요.`)
+      : `약 ${Math.round(time10(goalVdot(goal)))}분까지 줄이면 ${fmtPace(goal)}/km가 편한 페이스가 돼요.`)));
+  else now.push(h("p", { class: "small muted" }, "거리와 시간이 함께 있는 러닝(2 km 이상)을 기록하면 내 편한 페이스와 10 km 예상 기록이 나와요."));
+
+  const mon = mondayOf(state.selected), plan = runPlanFor(mon), start = planStart();
+  const inWeek = log.filter(r => r.date >= mon && r.date < addDays(mon, 7)), did = new Map(inWeek.map(r => [r.date, r]));
+  const doneText = r => (r.shown ? [fmtKm(r.shown), r.pace ? `${fmtPace(r.pace)}/km` : "", r.odd ? "숫자를 확인하세요" : ""] : [`${+r.min.toFixed(1)}분`, "거리 없음"]).filter(Boolean).join(" · ");
+  const rows = plan.sessions.map(s => {
+    const r = did.get(s.date), st = r ? "완료" : s.date < start ? "—" : s.date < today ? "놓침" : s.date === today ? "오늘" : "예정";
+    return { date: s.date, title: runTitle(s), sub: r ? `기록 ${doneText(r)}` : s.type === "tempo" ? `${s.mins}분 ${fmtPace5(s.p)}/km 안팎` : s.type === "interval" ? `2분 × ${s.reps}번 ${fmtPace5(s.p)}/km 안팎` : runPace(s) || "말할 수 있는 속도로", st };
+  });
+  for (const r of inWeek) if (!plan.sessions.some(s => s.date === r.date)) rows.push({ date: r.date, title: "계획에 없던 러닝", sub: `기록 ${doneText(r)}`, st: "완료" });
+  rows.sort((a, b) => a.date.localeCompare(b.date));
+  const why = [plan.light ? "최근 3주 동안 거리가 늘었으니 이번엔 가볍게 뛰는 주예요." : "", plan.moved ? "긴 러닝을 아직 못 뛰어서 남은 러닝 날로 옮겼어요." : ""].filter(Boolean).join(" ");
+
+  const parts = [
+    h("div", { class: "rp-goal" }, h("label", { for: "rpGoal" }, "목표: 이 페이스로 10 km를 편하게"), sel),
+    h("div", { class: "rp-now" }, now),
+    h("h3", { class: "mt-14" }, `${weekTitle(mon)} 러닝`),
+    rows.length ? h("ol", { class: "rp-week", id: "rpWeek" }, rows.map(x => h("li", null,
+      h("span", { class: "rp-day" }, DOW[weekday(x.date)]),
+      h("span", { class: "rp-main" }, h("b", null, x.title), h("small", null, x.sub)),
+      h("span", { class: "wd-st st-" + ({ "완료": "done", "놓침": "missed", "오늘": "today" }[x.st] || "other") }, x.st))))
+      : h("p", { class: "small muted" }, "이 주에는 러닝 요일이 없어요. ‘운동 요일 바꾸기’에서 러닝을 넣으면 계획이 생겨요."),
+  ];
+  if (why) parts.push(h("p", { class: "small muted", id: "rpWhy" }, why));
+  if (mon === mondayOf(today)) {
+    const next = runPlanFor(addDays(mon, 7)).sessions;
+    if (next.length) parts.push(h("p", { class: "small muted", id: "rpNext" }, "다음 주: ", next.map((s, i) => [i ? ", " : "", h("span", { class: "nowrap" }, `${DOW[weekday(s.date)]} ${runTitle(s)}`)])));
+  }
+  if (longest < RUN_GOAL_KM - 0.05) {
+    const f = runForecast(), kind = w => [w.light ? "가벼운 주" : "", w.fast ? RUN_KO[w.fast] : ""].filter(Boolean).join(" · ");
+    parts.push(f.date
+      ? h("p", { class: "mt-10", id: "rpWhen" }, "이대로 뛰면 첫 10 km는 ", h("b", null, `${fmtDay(f.date)} 무렵`), "이에요. 실제로 뛴 기록에 맞춰 매주 다시 계산해요.")
+      : h("p", { class: "small muted mt-10", id: "rpWhen" }, "정한 요일대로면 1년 안에 10 km에 닿지 않아요. 러닝 요일을 늘려 보세요."));
+    if (f.date) parts.push(h("details", { class: "model-more", id: "rpWeeks", open: keep.weeks }, h("summary", null, `첫 10 km까지 ${f.weeks.length}주 보기`),
+      h("ol", { class: "rp-weeks" }, f.weeks.map(w => h("li", null, h("span", null, `${fmtMD(w.mon)} 주`), h("b", { class: "num" }, w.runs ? fmtKm(w.long) : "—"),
+        h("small", null, w.runs ? [`합계 ${fmtKm(w.total)}`, kind(w)].filter(Boolean).join(" · ") : "러닝 요일 없음"))))));
+  }
+  const used = log.filter(r => daysBetween(r.date, today) >= 0 && daysBetween(r.date, today) <= 56).slice(-15).reverse();
+  parts.push(
+    h("details", { class: "model-more", id: "rpLog", open: keep.log }, h("summary", null, `계산에 쓰는 러닝 기록 (${used.length})`),
+      h("p", { class: "small muted" }, "‘가볍게’로 기록한 러닝은 편하게 뛴 것으로 계산해요. 실제로 힘들었거나 거리가 빠졌다면 눌러서 고치세요."),
+      used.length ? h("ul", { class: "rp-log" }, used.map(r => h("li", null, h("button", { type: "button", onclick: () => openRunForm(r.date) },
+        h("span", null, fmtDay(r.date)), h("small", null, [doneText(r), EFFORT_KO[r.effort] + (r.byHr ? " (심박)" : "")].join(" · ")))))) : h("p", { class: "small muted" }, "최근 8주 안에 기록한 러닝이 없어요."),
+      h("div", { class: "row" }, h("button", { class: "btn small", type: "button", id: "rpAdd", disabled: !canWrite(), onclick: () => openRunForm(null) }, "러닝 기록 추가"))),
+    h("details", { class: "model-more", id: "rpRules", open: keep.rules }, h("summary", null, "이 계획이 지키는 규칙"),
+      h("ul", { class: "tip-list" }, [
+        "한 번에 뛰는 거리는 최근 30일 가장 긴 러닝의 110%를 넘기지 않아요. 러너 5,205명을 지켜본 연구에서 그보다 길게 뛴 날에 부상이 뚜렷하게 많았어요.",
+        "대부분은 말할 수 있는 속도로 편하게 뛰어요. 빠른 러닝은 최근 4주에 6번 이상, 4 km 이상 뛴 뒤에 일주일에 한 번까지만 넣고, 총거리가 갑자기 느는 주에는 빼요.",
+        "3주 동안 꾸준히 거리가 늘면 그다음 주는 가볍게 뛰어요.",
+        "긴 러닝과 빠른 러닝은 이틀 연속으로 넣지 않고, 하체(C) 다음 날도 피해요. 넣을 날이 없으면 그 주에는 빠른 러닝을 빼요.",
+        "페이스와 예상 기록은 Daniels·Gilbert 공식으로 구한 추정치예요. 페이스보다 ‘말할 수 있는가’가 먼저예요.",
+        "아프면 쉬세요. 며칠 쉬어도 계속 아프면 진료를 받아 보세요.",
+      ].map(t => h("li", null, t)))));
+  const focus = box.contains(document.activeElement) && document.activeElement.id;
+  box.replaceChildren(...parts);
+  if (focus && $("#" + focus)) $("#" + focus).focus({ preventScroll: true });
 }
 
 /* run from a screenshot (Nike Run Club summary) */
@@ -775,13 +1069,18 @@ function runResultForm(out, r) {
   const minI = h("input", { id: "rMin", inputmode: "decimal", autocomplete: "off", value: mins ?? "" });
   const kmI = h("input", { id: "rKm", inputmode: "decimal", autocomplete: "off", value: km ?? "" });
   const effort = h("select", { id: "rEffort" }, [["easy", "가볍게"], ["moderate", "보통"], ["hard", "힘들게"]].map(([v, t]) => h("option", { value: v }, t)));
+  effort.value = plannedEffort(d0);
   const extras = [str(r.pace, 12) ? `페이스 ${str(r.pace, 12)}/km` : "", inRange(r.avgHr, 30, 230) ? `평균 심박 ${Math.round(num(r.avgHr))}` : "", inRange(r.kcal, 0, 5000) ? `${Math.round(num(r.kcal))} kcal` : ""].filter(Boolean).join(" · ");
   const note = h("input", { id: "rNote", autocomplete: "off", value: extras });
   const warn = h("p", { class: "small muted wide", "aria-live": "polite" });
   const msg = h("p", { class: "small muted wide", "aria-live": "polite" }, minsNote);
   const btn = h("button", { class: "btn primary", type: "submit" }, "러닝 저장");
-  const showWarn = () => { warn.textContent = state.docs.has("run_" + date.value) ? `${fmtDay(date.value)}에 저장된 러닝을 대체해요.` : ""; };
-  date.addEventListener("change", showWarn);
+  const showWarn = () => {
+    const m = num(minI.value), k = num(kmI.value), off = pace && m > 0 && k > 0 && Math.abs(m / k / pace - 1) > 0.1;
+    warn.textContent = [state.docs.has("run_" + date.value) ? `${fmtDay(date.value)}에 저장된 러닝을 대체해요.` : "",
+      off ? `시간 ÷ 거리가 사진의 페이스(${fmtPace(pace)}/km)와 달라요. 숫자를 확인하세요.` : ""].filter(Boolean).join(" ");
+  };
+  for (const e of [date, minI, kmI]) e.addEventListener("input", showWarn);
   showWarn();
   const form = h("form", { class: "est-grid" },
     field("rDate", "날짜", date), field("rEffort", "강도", effort), field("rMin", "시간 (분)", minI), field("rKm", "거리 (km)", kmI),
@@ -973,7 +1272,9 @@ function renderUpNext() {
     text = done ? `헬스 ${p.key} · ${g.title} 기록이 있어요. 열어서 확인하거나 세트를 추가하세요.`
       : `헬스 ${p.key} · ${g.title}: ${g.items.length}가지 운동, 천국의 계단 포함 약 70분.`;
   } else if (p.kind === "run") {
-    text = done ? "러닝을 기록했어요." : state.photo.ok ? "러닝하는 날이에요. NRC 캡처로 기록하거나 시간을 입력하세요." : "러닝하는 날이에요. 뛰고 나서 시간과 거리를 입력하세요.";
+    const s = runFor(d), easyPace = s && s.lo && (s.type === "easy" || s.type === "long") ? `, ${runPace(s)}` : "";
+    text = done ? "러닝을 기록했어요." : (s ? `${runTitle(s)}${easyPace}. ` : "러닝하는 날이에요. ")
+      + (state.photo.ok ? "뛰고 나서 NRC 캡처로 기록하거나 시간과 거리를 입력하세요." : "뛰고 나서 시간과 거리를 입력하세요.");
   } else text = "휴식일이에요. 이번 주 판정은 운동 탭에 있어요." + (backupDue() ? " 오늘은 백업도 내보내 두세요 (계획 탭 → 데이터와 AI)." : "");
   $("#upnextText").textContent = text;
   const ico = $("#upnextIco");
@@ -3387,6 +3688,7 @@ async function start() {
   state.loaded = true;
   trendCache = null;
   weekCache = null;
+  runCache = null;
   renderAll();
 }
 
