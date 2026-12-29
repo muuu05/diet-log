@@ -2082,8 +2082,10 @@ function normPlan(raw) {
       if (!isPlainObj(m) || !SLOTS.includes(m.s)) continue;
       if (typeof m.r === "string" && ids.has(m.r)) meals.push({ s: m.s, r: m.r, x: clampTo(num(m.x) ?? 1, 0.25, 3) });
       else if (isPlainObj(m.out)) {
+        /* a cafeteria or restaurant meal keeps only its budget: the person picks the dish there,
+           so a dish name an older plan may carry is never shown */
         const mm = macroOf(m.out);
-        if (mm.kcal >= 30) meals.push({ s: m.s, out: Object.assign({ name: str(m.out.name, 60).trim() || "외식", tip: str(m.out.tip, 160).trim() }, mm) });
+        if (mm.kcal >= 30) meals.push({ s: m.s, out: mm });
       }
     }
     meals.sort((a, b) => SLOTS.indexOf(a.s) - SLOTS.indexOf(b.s));
@@ -2108,7 +2110,7 @@ function planView(plan) {
     for (const m of day.meals) { if (m.out) out += m.out.kcal; else home += byId.get(m.r).kcal * m.x; }
     const f = target && home > 0 ? Math.min(1.3, Math.max(0.7, (target - out) / home)) : 1;
     const meals = day.meals.map((m, mi) => {
-      if (m.out) return { mi, s: m.s, name: m.out.name, tip: m.out.tip, kcal: m.out.kcal, protein: m.out.prot, carbs: m.out.carb, fat: m.out.fat };
+      if (m.out) return { mi, s: m.s, out: true, name: OUT_NAME, kcal: m.out.kcal, protein: m.out.prot, carbs: m.out.carb, fat: m.out.fat };
       const r = byId.get(m.r), x = Math.max(0.25, Math.round(m.x * f * 20) / 20);
       return { mi, s: m.s, name: r.name, recipe: r, x, kcal: r.kcal * x, protein: r.prot * x, carbs: r.carb * x, fat: r.fat * x };
     });
@@ -2138,12 +2140,38 @@ function fmtQty(q, u, buy) {
   return (Number.isInteger(r) ? String(r) : r.toFixed(1)) + (/^[A-Za-z]/.test(u) ? " " : "") + u;
 }
 const fmtServ = x => `${+x.toFixed(2)}인분`;
+
+/* ---------- cafeteria or restaurant meals: a budget and what to look for, never a chosen dish ---------- */
+const OUT_NAME = "학식·외식";
+function outTips(mt, date) {
+  const p = planFor(date);
+  return [
+    `단백질 반찬부터 고르세요. 고기·생선·두부·달걀이 메인인 메뉴로 단백질 ${fmtInt(mt.protein)} g 이상을 채우는 게 먼저예요.`,
+    "튀김·크림·마요네즈 소스보다 구이·찜·데친 요리를 고르면 같은 양이라도 칼로리가 낮아요.",
+    "밥 양으로 칼로리를 맞추세요. 밥 한 공기(210 g)가 약 300 kcal예요. 반찬이 기름지면 밥을 덜어 내세요.",
+    "면이나 덮밥 같은 한 그릇 메뉴는 단백질이 모자라기 쉬워요. 고른다면 달걀이나 두부 같은 단백질 반찬을 더하세요.",
+    "국·찌개는 건더기 위주로 먹고 국물은 남기세요. 나물·채소 반찬은 넉넉히 드세요.",
+    p.kind === "run" || p.kind === "gym"
+      ? `오늘은 ${p.kind === "run" ? "러닝" : "헬스"}하는 날이라 밥을 거르지 마세요. 운동 전후 끼니의 탄수화물이 운동을 버티게 해 줘요.` : "",
+  ].filter(Boolean);
+}
+const tipList = (mt, date, id) => h("ul", { class: "tip-list", id }, outTips(mt, date).map(s => h("li", null, s)));
+const logHint = () => (state.photo.ok ? "먹은 뒤 오늘 탭의 ‘사진으로 기록’을 쓰면 실제로 먹은 칼로리에 더 가깝게 남길 수 있어요." : "먹은 뒤 오늘 탭에서 먹은 메뉴를 직접 기록하면 더 정확해요.");
+function openOutTips(m, date) {
+  openSheet(`${m.s} ${OUT_NAME} 고르는 요령`, panel => {
+    panel.append(
+      h("p", { class: "now-goal" }, `${fmtDay(date)} ${m.s} 목표: 약 ${fmtInt(m.kcal)} kcal, 단백질 ${fmtInt(m.protein)} g 이상`),
+      tipList(m, date, "outTips"),
+      h("p", { class: "small muted" }, `메뉴는 그 자리에서 직접 고르세요. ${logHint()}`));
+  });
+}
 function planMealRow(plan, day, m) {
   const ref = `${plan.pid}|${day.di}|${m.mi}`, logged = mealsOn(day.date).some(x => x.planRef === ref);
-  const sub = (m.recipe ? [fmtServ(m.x), m.recipe.min ? `${m.recipe.min}분` : ""] : [m.tip]).concat(`단백질 ${fmtInt(m.protein)} g`).filter(Boolean).join(" · ");
-  const main = m.recipe
-    ? h("button", { class: "mp-main", type: "button", onclick: () => openRecipe(m.recipe, m.x) }, h("span", { class: "mp-name link" }, m.name), h("span", { class: "mp-sub" }, sub))
-    : h("div", { class: "mp-main" }, h("span", { class: "mp-name" }, m.name), h("span", { class: "mp-sub" }, sub));
+  const sub = m.recipe
+    ? [fmtServ(m.x), m.recipe.min ? `${m.recipe.min}분` : "", `단백질 ${fmtInt(m.protein)} g`].filter(Boolean).join(" · ")
+    : `메뉴는 직접 고르기 · 단백질 ${fmtInt(m.protein)} g 이상`;
+  const main = h("button", { class: "mp-main", type: "button", onclick: () => (m.recipe ? openRecipe(m.recipe, m.x) : openOutTips(m, day.date)) },
+    h("span", { class: "mp-name link" }, m.name), h("span", { class: "mp-sub" }, sub));
   const eat = h("button", { class: "btn small eat" + (logged ? " done" : ""), type: "button", disabled: logged || !canWrite() || isFuture(day.date) }, logged ? "기록됨" : "먹었어요");
   if (!logged) eat.addEventListener("click", () => { eat.disabled = true; eatFromPlan(plan, day, m).catch(() => { eat.disabled = false; }); });
   return h("div", { class: "mp-meal" },
@@ -2155,11 +2183,11 @@ function eatFromPlan(plan, day, m) {
   if (!canWrite() || isFuture(day.date) || mealsOn(day.date).some(x => x.planRef === ref)) return Promise.resolve();
   const t = SLOT_TIME[m.s] || "12:00";
   const body = {
-    kind: "meal", date: day.date, time: t, name: m.name.slice(0, 80),
+    kind: "meal", date: day.date, time: t, name: (m.recipe ? m.name : `${m.s} ${OUT_NAME}`).slice(0, 80),
     kcal: Math.round(m.kcal), protein: Math.round(m.protein), carbs: Math.round(m.carbs), fat: Math.round(m.fat),
     assumptions: (m.recipe
       ? `식단표 레시피 ${fmtServ(m.x)}: ` + m.recipe.ing.map(g => `${g.n} ${fmtQty(g.q * m.x, g.u)}`).join(", ")
-      : "식단표의 외식 예상치" + (m.tip ? `. ${m.tip}` : "")).slice(0, 240),
+      : `식단표의 ${m.s} 목표치로 기록했어요. 실제로 먹은 메뉴와 다를 수 있어요.`).slice(0, 240),
     source: "plan", planRef: ref, createdAt: new Date().toISOString(),
   };
   return save(newMealId(day.date, t), body).then(() => toast(`${m.s} 식사를 기록했어요.`));
@@ -2296,7 +2324,7 @@ function planPrompt(t, prefs, mon, shape) {
     "On training days put more of the day's carbohydrate in the meals before and after training. Spread protein over the day, at least 25 g in each main meal.",
     `Meals every day, in this order: ${prefs.snack ? "아침, 점심, 간식, 저녁" : "아침, 점심, 저녁"}. Use exactly these Korean slot names in "s".`,
     prefs.eatOut
-      ? 'Monday to Friday 점심 is eaten at a university cafeteria (학식) or a restaurant. For those meals give no recipe: give an "out" entry with a typical Korean choice that fits the targets, one short tip on how much to eat, and typical nutrition for that portion.'
+      ? 'Monday to Friday 점심 is eaten at a university cafeteria (학식) or a restaurant, and the person chooses the dish there. For those meals give no recipe and do not choose, name or suggest any dish: give an "out" entry with only the calorie and macro budget for that lunch, set so the whole day still meets the targets. The app shows its own tips for choosing. Day notes must not name a dish for those lunches either.'
       : "Every meal is cooked at home from one of the recipes.",
     cook,
     prefs.avoid ? `Never use these foods or anything made from them: ${prefs.avoid}` : "",
@@ -2313,7 +2341,7 @@ function planPrompt(t, prefs, mon, shape) {
     "Reply with only a JSON object of this shape:",
     '{"recipes":[{"id":"r1","name":"레시피 이름","min":10,"ing":[{"n":"재료","q":150,"u":"g","cat":1}],"steps":["짧은 한 문장"],"kcal":0,"prot":0,"carb":0,"fat":0}],'
       + '"days":[{"day":"월","note":"이 날의 짧은 팁 한 문장","meals":[{"s":"아침","r":"r1","x":1}'
-      + (prefs.eatOut ? ',{"s":"점심","out":{"name":"학식 메뉴","tip":"양 조절 팁","kcal":0,"prot":0,"carb":0,"fat":0}}' : "")
+      + (prefs.eatOut ? ',{"s":"점심","out":{"kcal":0,"prot":0,"carb":0,"fat":0}}' : "")
       + ']}],"tips":["주말에 미리 해 두면 좋은 준비 한 문장"]}',
     '"days" has exactly 7 entries, Monday first. Every "r" is the id of a recipe in "recipes". Use whole numbers for kcal and grams.',
   ].filter(Boolean).join("\n");
@@ -2382,7 +2410,7 @@ function openPlanMaker() {
         field("gAvoid", "빼야 할 음식 (알레르기·못 먹는 것)", avoid, "wide"),
         field("gLikes", "넣고 싶은 음식·집에 있는 재료", likes, "wide"),
         field("gCook", "요리 방식", cook, "wide"),
-        h("label", { class: "check wide", for: "gOut" }, out, "평일 점심은 학식이나 외식이에요"),
+        h("label", { class: "check wide", for: "gOut" }, out, "평일 점심은 학식이나 외식이에요 (메뉴 대신 고르는 요령을 보여 줘요)"),
         h("label", { class: "check wide", for: "gSnack" }, snack, "간식도 넣어 주세요")),
       h("div", { class: "row" }, go, stop), msg,
       h("p", { class: "small muted" }, "내 API 키로 Claude에 한 번 요청해요. 보내는 건 목표 숫자, 운동 요일, 위에 적은 내용뿐이고 기록이나 사진은 보내지 않아요. 쓴 토큰 수는 식단 아래에 보여 줘요."));
@@ -2456,6 +2484,8 @@ function openNow() {
   const t = fullTargets();
   if (!t || state.selected !== state.today) return;
   const slot = slotNow(), { rem, mt } = mealTarget(t, slot), little = rem.kcal < 150, seen = [];
+  /* a weekday lunch at the cafeteria or a restaurant: tips for choosing come first, home recipes stay one tap away */
+  const wd = weekday(state.today), outLunch = !little && slot === "점심" && wd >= 1 && wd <= 5 && profile().prefs.eatOut === true;
   const picks = little ? [] : planPicks(mt);
   let ctl = null;
   openSheet("지금 뭐 먹지?", panel => {
@@ -2500,16 +2530,21 @@ function openNow() {
         msg.textContent = e && e.code === "cancelled" ? "중지했어요." : sampleCopy(e && e.code, e && e.detail);
       } finally { ask.disabled = !aiKey() || !canWrite(); sheetBusy = false; ctl = null; }
     });
-    panel.append(
-      h("p", { class: "small" }, `오늘 남은 양: ${fmtInt(rem.kcal)} kcal · 단백질 ${fmtInt(rem.protein)} g · 탄수화물 ${fmtInt(rem.carbs)} g · 지방 ${fmtInt(rem.fat)} g`),
-      h("p", { class: "now-goal", id: "nowGoal" }, little ? "오늘 목표를 거의 다 채웠어요. 배가 고프면 단백질 위주로 가볍게 드세요."
-        : `이번 ${slot} 목표: 약 ${fmtInt(mt.kcal)} kcal, 단백질 ${fmtInt(mt.protein)} g 이상`),
+    const home = [
       ...(picks.length
         ? [h("h4", { class: "rc-h" }, "이번 주 식단 레시피 중에서"), h("div", { class: "now-list", id: "nowPicks" }, picks.map(c => card(c.r, c.x, "식단표 레시피", true)))]
         : [h("p", { class: "small muted" }, little ? "" : mealPlanDoc(mondayOf(state.today)) ? "이번 끼니에 맞는 식단표 레시피가 없어요." : "주간 식단을 만들면 그 레시피 중에서 바로 골라 드려요.")]),
       h("div", { class: "row" }, ask), msg, out,
       h("p", { class: "small muted" }, aiKey() ? "새 레시피는 내 API 키로 Claude에 한 번 요청해요. Sonnet은 약 1센트, Opus는 약 2센트로 예상돼요."
-        : "새 레시피를 받으려면 계획 탭 → ‘데이터와 AI’에 API 키를 넣으세요."));
+        : "새 레시피를 받으려면 계획 탭 → ‘데이터와 AI’에 API 키를 넣으세요.")];
+    panel.append(
+      h("p", { class: "small" }, `오늘 남은 양: ${fmtInt(rem.kcal)} kcal · 단백질 ${fmtInt(rem.protein)} g · 탄수화물 ${fmtInt(rem.carbs)} g · 지방 ${fmtInt(rem.fat)} g`),
+      h("p", { class: "now-goal", id: "nowGoal" }, little ? "오늘 목표를 거의 다 채웠어요. 배가 고프면 단백질 위주로 가볍게 드세요."
+        : `이번 ${slot} 목표: 약 ${fmtInt(mt.kcal)} kcal, 단백질 ${fmtInt(mt.protein)} g 이상`),
+      ...(outLunch
+        ? [h("h4", { class: "rc-h" }, `${OUT_NAME} 고르는 요령`), tipList(mt, state.today, "nowTips"), h("p", { class: "small muted" }, logHint()),
+          h("details", { class: "model-more now-home", id: "nowHome" }, h("summary", null, "오늘은 집에서 먹는다면"), ...home)]
+        : home));
   }, () => { if (ctl) ctl.abort(); });
 }
 

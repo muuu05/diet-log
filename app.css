@@ -537,6 +537,10 @@ button.mp-main { appearance: none; border: 0; background: none; padding: 0; colo
 .dt-shape b { color: var(--ink); font-weight: 700; margin-right: 2px; }
 .now-btn { justify-self: start; margin-top: 2px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .now-goal { font: 600 15px/1.4 var(--font-sys); }
+.tip-list { display: grid; gap: 8px; }
+.tip-list li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 6px; font-size: 14px; line-height: 1.55; }
+.tip-list li::before { content: ""; width: 6px; height: 6px; margin-top: 0.62em; border-radius: 50%; background: var(--accent); }
+.now-home { margin-top: 6px; }
 .now-list, .now-ai { display: grid; gap: 8px; }
 .now-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 11px 12px; border-radius: 14px; background: var(--surface-2); }
 .now-ai:empty { display: none; }
